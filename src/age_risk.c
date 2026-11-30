@@ -1,16 +1,26 @@
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
+/*
+ * Riesgo de siniestro por edad.
+ *
+ * Qué hace este programa:
+ *   1. Lee el dataset de pólizas (freMTPL2freq.arff).
+ *   2. Agrupa las pólizas por edad y suma siniestros (S) y años asegurados (E).
+ *   3. Calcula la tasa de Poisson de cada grupo: λ = S / E.
+ *   4. Calcula la probabilidad exacta de al menos un siniestro: P = 1 - e^(-λ).
+ *   5. Estima esa misma probabilidad con Monte Carlo, simulando N años con el
+ *      método de Knuth: p̂ = A / N (A = años simulados con al menos un siniestro).
+ *   6. Imprime una tabla CSV que luego grafica app.py.
+ */
+#include <math.h>   /* exp() */
+#include <stdio.h>  /* archivos e impresión */
+#include <stdlib.h> /* rand(), srand(), atof(), atoi() */
+#include <string.h> /* strtok(), strcmp() */
+#include <time.h>   /* time() para la semilla por defecto */
 
 #include "age_risk.h"
 
 #define AGE_GROUPS 16     /* cantidad de grupos de edad */
 #define MAX_AGE 100       /* edad máxima aceptada */
 #define MAX_YEARS 1000000 /* máximo de años que se pueden simular */
-#define MAX_CLAIMS 4      /* tope de siniestros por póliza (valores atípicos) */
-#define Z_95 1.96         /* valor z para un intervalo de confianza del 95% */
 
 /* Totales de un grupo de edad, acumulados al leer el dataset. */
 typedef struct {
@@ -19,6 +29,7 @@ typedef struct {
     double exposure; /* suma de años asegurados */
 } AgeStats;
 
+/* Nombre de cada grupo de edad (el primero es de 2 años, el último abierto). */
 static const char *const GROUP_NAMES[AGE_GROUPS] = {
     "18-19", "20-24", "25-29", "30-34", "35-39", "40-44", "45-49", "50-54",
     "55-59", "60-64", "65-69", "70-74", "75-79", "80-84", "85-89", "90+"
@@ -33,41 +44,40 @@ static const double GROUP_CENTERS[AGE_GROUPS] = {
 int age_group_index(int age)
 {
     if (age < 18 || age > MAX_AGE)
-        return -1;
+        return -1;                /* fuera de rango: no se usa */
     if (age < 20)
-        return 0;
+        return 0;                 /* 18-19 */
     if (age >= 90)
-        return AGE_GROUPS - 1;
-    return 1 + (age - 20) / 5;
-}
-
-/* Número pseudoaleatorio uniforme entre 0 y 1. */
-static double random_uniform(void)
-{
-    return rand() / ((double)RAND_MAX + 1.0);
+        return AGE_GROUPS - 1;    /* 90+ */
+    return 1 + (age - 20) / 5;    /* grupos de 5 años: 20-24 -> 1, 25-29 -> 2, ... */
 }
 
 /*
- * Simula cuántos siniestros tiene un conductor en un año.
+ * Número pseudoaleatorio uniforme en [0, 1).
+ * Se combinan dos llamadas a rand() porque en Windows RAND_MAX es solo 32767.
+ */
+static double random_uniform(void)
+{
+    const double base = (double)RAND_MAX + 1.0;
+    /* El primer rand() da la parte "gruesa" y el segundo afina los decimales. */
+    return (rand() * base + rand()) / (base * base);
+}
+
+/*
+ * Simula cuántos siniestros tiene un conductor en un año (Poisson de tasa λ).
  * Método de Knuth: se multiplican números aleatorios hasta que el producto
- * baja de e^(-tasa). La cantidad de multiplicaciones extra sigue una Poisson.
+ * baja de e^(-λ). El número de multiplicaciones antes de bajar es el resultado.
  */
 static int poisson_sample(double rate)
 {
-    double limit = exp(-rate);
-    double product = random_uniform();
+    double limit = exp(-rate);         /* e^(-λ): probabilidad de 0 siniestros */
+    double product = random_uniform(); /* primer número aleatorio U1 */
     int claims = 0;
-    while (product > limit) {
-        claims++;
-        product *= random_uniform();
+    while (product > limit) {          /* mientras U1·U2·...·Uk > e^(-λ) */
+        claims++;                      /* cuenta un siniestro más */
+        product *= random_uniform();   /* multiplica por otro número aleatorio */
     }
-    return claims;
-}
-
-/* Margen de error del 95%: z * raíz(p(1 - p) / N). */
-static double margin_of_error(double probability, int trials)
-{
-    return Z_95 * sqrt(probability * (1 - probability) / trials);
+    return claims;                     /* número de siniestros simulados en el año */
 }
 
 /*
@@ -82,13 +92,14 @@ static int read_data(const char *path, AgeStats *stats, FILE *errors)
         return 0;
     }
 
-    char line[1024];
-    long valid_policies = 0;
+    char line[1024];          /* una línea del archivo = una póliza */
+    long valid_policies = 0;  /* pólizas que sí se usaron */
     while (fgets(line, sizeof line, file) != NULL) {
         /* Saltar encabezados (@...), comentarios (%...) y líneas vacías. */
         if (line[0] == '@' || line[0] == '%' || line[0] == '\n' || line[0] == '\r')
             continue;
 
+        /* Separar la línea por comas y quedarse solo con las columnas 1, 2 y 6. */
         double claims = -1, exposure = 0;
         int age = 0;
         char *field = strtok(line, ",");
@@ -106,12 +117,7 @@ static int read_data(const char *path, AgeStats *stats, FILE *errors)
         if (group < 0 || claims < 0 || exposure <= 0)
             continue; /* registro incompleto o fuera de rango */
 
-        /* Valores atípicos: como máximo 4 siniestros y 1 año asegurado por póliza. */
-        if (claims > MAX_CLAIMS)
-            claims = MAX_CLAIMS;
-        if (exposure > 1)
-            exposure = 1;
-
+        /* Sumar la póliza a los totales de su grupo de edad. */
         stats[group].policies++;
         stats[group].claims += claims;
         stats[group].exposure += exposure;
@@ -133,12 +139,14 @@ static int read_data(const char *path, AgeStats *stats, FILE *errors)
 int run_analysis(const char *path, int selected_age, int years, unsigned int seed,
                  FILE *output, FILE *errors)
 {
+    /* 1. Validar la edad elegida y la cantidad de años a simular. */
     int selected_group = age_group_index(selected_age);
     if (selected_group < 0 || years < 1 || years > MAX_YEARS) {
         fprintf(errors, "Edad o cantidad de años simulados fuera de rango.\n");
         return 0;
     }
 
+    /* 2. Leer el dataset y obtener S y E de cada grupo. */
     AgeStats stats[AGE_GROUPS] = {{0}};
     if (!read_data(path, stats, errors))
         return 0;
@@ -149,13 +157,17 @@ int run_analysis(const char *path, int selected_age, int years, unsigned int see
         return 0;
     }
 
+    /* 3. Iniciar el generador aleatorio: misma semilla -> misma simulación. */
     srand(seed);
-    fprintf(output, "age_group,age_center,policies,claims,exposure,rate,"
-                    "exact_probability,mc_probability,margin,selected\n");
 
+    /* 4. Encabezado de la tabla CSV que lee app.py. */
+    fprintf(output, "age_group,age_center,policies,claims,exposure,rate,"
+                    "exact_probability,mc_probability,selected\n");
+
+    /* 5. Para cada grupo de edad: modelo exacto + simulación Monte Carlo. */
     for (int i = 0; i < AGE_GROUPS; i++) {
         if (stats[i].policies == 0)
-            continue;
+            continue; /* grupo sin datos: se omite */
 
         /* Modelo: tasa = siniestros / exposición, probabilidad exacta = 1 - e^(-tasa). */
         double rate = stats[i].claims / stats[i].exposure;
@@ -167,32 +179,37 @@ int run_analysis(const char *path, int selected_age, int years, unsigned int see
             if (poisson_sample(rate) > 0)
                 years_with_claim++;
         }
-        double mc_probability = (double)years_with_claim / years;
-        double margin = margin_of_error(mc_probability, years);
+        double mc_probability = (double)years_with_claim / years; /* p̂ = A / N */
 
-        fprintf(output, "%s,%.1f,%ld,%.0f,%.6f,%.6f,%.6f,%.6f,%.6f,%d\n",
+        /* Una fila por grupo; la última columna vale 1 en el grupo de la edad elegida. */
+        fprintf(output, "%s,%.1f,%ld,%.0f,%.6f,%.6f,%.6f,%.6f,%d\n",
                 GROUP_NAMES[i], GROUP_CENTERS[i], stats[i].policies, stats[i].claims,
-                stats[i].exposure, rate, exact_probability, mc_probability, margin,
+                stats[i].exposure, rate, exact_probability, mc_probability,
                 i == selected_group);
     }
     return 1;
 }
 
+/* Las pruebas definen AGE_RISK_NO_MAIN para usar este archivo sin su main(). */
 #ifndef AGE_RISK_NO_MAIN
+
+/* Muestra cómo se usa el programa cuando los argumentos están mal. */
 static void usage(const char *program)
 {
     fprintf(stderr,
-            "Uso: %s --data ARCHIVO --age EDAD --years ANIOS [--seed SEMILLA]\n"
-            "  EDAD: 18-%d; ANIOS: 1-%d\n",
+            "Uso: %s --data ARCHIVO --age EDAD [--years ANIOS] [--seed SEMILLA]\n"
+            "  EDAD: 18-%d; ANIOS: 1-%d (por defecto 10000)\n",
             program, MAX_AGE, MAX_YEARS);
 }
 
+/* Ejemplo: ./age_risk --data data/raw/freMTPL2freq.arff --age 30 --years 10000 --seed 42 */
 int main(int argc, char **argv)
 {
+    /* Valores por defecto si no se pasan en la línea de comandos. */
     const char *path = NULL;
     int age = -1;
     int years = 10000;
-    unsigned int seed = (unsigned int)time(NULL);
+    unsigned int seed = (unsigned int)time(NULL); /* sin --seed, cada corrida cambia */
 
     /* Leer los argumentos en pares: --opcion valor */
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -209,10 +226,12 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    /* Falta el archivo o sobra un argumento sin valor. */
     if (path == NULL || argc % 2 == 0) {
         usage(argv[0]);
         return 2;
     }
+    /* Código de salida: 0 = todo bien, 1 = error en el análisis. */
     return run_analysis(path, age, years, seed, stdout, stderr) ? 0 : 1;
 }
 #endif

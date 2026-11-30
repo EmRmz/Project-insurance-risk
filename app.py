@@ -1,167 +1,113 @@
+"""Grafica los resultados del programa en C con matplotlib.
+
+Uso: python app.py [EDAD] [ANIOS]
+Ejemplo: python app.py 30 10000
+"""
 import csv
 import io
 import os
 import subprocess
+import sys
 from pathlib import Path
 
-import plotly.graph_objects as go
-import streamlit as st
+import matplotlib.pyplot as plt
 
 
 ROOT = Path(__file__).resolve().parent
 DATA_FILE = ROOT / "data" / "raw" / "freMTPL2freq.arff"
 C_PROGRAM = ROOT / ("age_risk.exe" if os.name == "nt" else "age_risk")
+SEED = 42  # semilla fija: misma entrada -> misma simulación
 
 
-def run_analysis(age: int, years: int) -> list[dict[str, str]]:
+def run_analysis(age, years):
+    """Ejecuta el programa en C y devuelve sus filas CSV como diccionarios."""
     result = subprocess.run(
-        [
-            str(C_PROGRAM),
-            "--data", str(DATA_FILE),
-            "--age", str(age),
-            "--years", str(years),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
+        [str(C_PROGRAM), "--data", str(DATA_FILE), "--age", str(age),
+         "--years", str(years), "--seed", str(SEED)],
+        capture_output=True, text=True,
     )
+    if result.returncode != 0:
+        sys.exit(f"El programa en C falló: {result.stderr.strip()}")
     return list(csv.DictReader(io.StringIO(result.stdout)))
 
 
-def draw_chart(rows: list[dict[str, str]], age: int) -> go.Figure:
-    ages = [float(row["age_center"]) for row in rows]
-    observed = [float(row["exact_probability"]) for row in rows]
-    simulated = [float(row["mc_probability"]) for row in rows]
-    selected = next(row for row in rows if row["selected"] == "1")
+def main():
+    # Leer edad y años a simular de la línea de comandos (o usar 30 y 10 000).
+    age = int(sys.argv[1]) if len(sys.argv) > 1 else 30
+    years = int(sys.argv[2]) if len(sys.argv) > 2 else 10000
 
-    figure = go.Figure()
-    figure.add_trace(go.Scatter(
-        x=ages,
-        y=observed,
-        mode="lines+markers",
-        name="Probabilidad exacta",
-        line={"color": "#245b8f", "width": 3},
-        marker={"size": 7},
-        customdata=[[row["age_group"], row["rate"], row["policies"]] for row in rows],
-        hovertemplate=(
-            "Edad: %{customdata[0]} años<br>"
-            "Probabilidad: %{y:.1%}<br>"
-            "Tasa: %{customdata[1]} siniestros/año<br>"
-            "Pólizas: %{customdata[2]}<extra></extra>"
-        ),
-    ))
-    figure.add_trace(go.Scatter(
-        x=ages,
-        y=simulated,
-        mode="markers",
-        name="Simulación Monte Carlo",
-        marker={"color": "#43a6a0", "size": 9},
-        error_y={
-            "type": "data",
-            "array": [float(row["margin"]) for row in rows],
-            "color": "#43a6a0",
-            "thickness": 1.5,
-            "width": 4,
-        },
-        customdata=[[row["age_group"], row["rate"]] for row in rows],
-        hovertemplate=(
-            "Grupo de edad: %{customdata[0]} años<br>"
-            "Probabilidad simulada: %{y:.1%}<br>"
-            "Tasa: %{customdata[1]} siniestros/año<extra></extra>"
-        ),
-    ))
-    figure.add_trace(go.Scatter(
-        x=[float(selected["age_center"])],
-        y=[float(selected["mc_probability"])],
-        mode="markers+text",
-        name=f"Edad seleccionada: {age}",
-        text=[f"{age} años"],
-        textposition="top center",
-        marker={"color": "#ed7048", "size": 16, "line": {"color": "white", "width": 2}},
-        error_y={
-            "type": "data",
-            "array": [float(selected["margin"])],
-            "color": "#ed7048",
-            "thickness": 2,
-            "width": 5,
-        },
-        hovertemplate=(
-            "Edad seleccionada: %{customdata[1]} años<br>"
-            "Grupo: %{customdata[0]}<br>"
-            "Probabilidad Monte Carlo: %{y:.1%}<extra></extra>"
-        ),
-        customdata=[[selected["age_group"], age]],
-    ))
-    figure.update_layout(
-        template="plotly_white",
-        height=540,
-        margin={"l": 70, "r": 30, "t": 35, "b": 65},
-        xaxis={
-            "title": "Edad del conductor (años)",
-            "range": [18, 100],
-            "dtick": 10,
-            "gridcolor": "#e9edf2",
-        },
-        yaxis={
-            "title": "Probabilidad de al menos un siniestro en un año",
-            "tickformat": ".0%",
-            "rangemode": "tozero",
-            "gridcolor": "#e9edf2",
-        },
-        legend={"orientation": "h", "y": 1.12, "x": 0},
-        hovermode="closest",
-    )
-    return figure
-
-
-def main() -> None:
-    st.set_page_config(page_title="Siniestros por edad", page_icon="🚗", layout="wide")
-    st.title("¿Cómo cambia el riesgo de siniestro con la edad?")
-    st.write(
-        "El programa en C calcula las tasas por edad con las pólizas reales y ejecuta "
-        "la simulación Monte Carlo. Esta página solo permite elegir los datos y mostrar la gráfica."
-    )
-
-    with st.form("conductor"):
-        age_col, years_col, submit_col = st.columns([1, 1, 1])
-        age = age_col.number_input("Edad del conductor", 18, 100, 30)
-        years = years_col.number_input(
-            "Años a simular", min_value=100, max_value=100_000, value=10_000, step=1_000
-        )
-        submitted = submit_col.form_submit_button("Actualizar gráfica", type="primary")
-
+    # Revisar que existan el dataset y el programa en C compilado.
     if not DATA_FILE.exists():
-        st.error(f"No se encontró el dataset: {DATA_FILE}")
-        st.stop()
+        sys.exit(f"No se encontró el dataset: {DATA_FILE}")
     if not C_PROGRAM.exists():
-        st.error("No se encontró el programa C. En la terminal ejecuta: make")
-        st.stop()
+        sys.exit("No se encontró el programa en C. Compílalo con: make")
 
-    if submitted or "results" not in st.session_state:
-        try:
-            st.session_state["results"] = run_analysis(int(age), int(years))
-        except subprocess.CalledProcessError as error:
-            st.error(f"El análisis en C falló: {error.stderr.strip()}")
-            st.stop()
-        except OSError as error:
-            st.error(f"No se pudo iniciar el programa C: {error}")
-            st.stop()
+    # Todos los cálculos los hace el programa en C; aquí solo se leen sus resultados.
+    rows = run_analysis(age, years)
+    ages = [float(r["age_center"]) for r in rows]                 # eje x
+    exact = [float(r["exact_probability"]) for r in rows]         # P = 1 - e^(-λ)
+    simulated = [float(r["mc_probability"]) for r in rows]        # p̂ = A / N
+    # Posición en la lista del grupo de la edad elegida.
+    selected = rows.index(next(r for r in rows if r["selected"] == "1"))
 
-    rows = st.session_state["results"]
-    selected = next(row for row in rows if row["selected"] == "1")
-    st.caption(
-        f"Edad {int(age)} años, grupo {selected['age_group']}: "
-        f"{float(selected['rate']):.3f} siniestros por año según los datos. "
-        f"Monte Carlo simula {int(years):,} años."
-    )
-    st.plotly_chart(
-        draw_chart(rows, int(age)),
-        width="stretch",
-    )
-    st.caption(
-        "La línea muestra la probabilidad exacta P = 1 − e^(−λ) calculada en C; "
-        "los puntos muestran la proporción Monte Carlo y su intervalo aproximado del 95%."
-    )
+    # Tabla en la terminal: lo mismo que la gráfica, en números.
+    print(f"{'Edad':>6} {'Tasa':>8} {'Exacta':>8} {'Monte Carlo':>12}")
+    for r in rows:
+        print(f"{r['age_group']:>6} {float(r['rate']):8.4f} "
+              f"{float(r['exact_probability']):8.2%} {float(r['mc_probability']):12.2%}")
+
+    # Gráfica: línea azul = exacta, puntos naranjas = Monte Carlo.
+    # picker=6 permite hacer clic en un punto (a 6 píxeles o menos).
+    fig, ax = plt.subplots(figsize=(10, 5.5))
+    ax.plot(ages, exact, "o-", color="#257de0", linewidth=2, markersize=5,
+            label="Exacta: 1 − e^(−λ)", picker=6)
+    ax.plot(ages, simulated, "o", color="#f47230", markersize=8,
+            markeredgecolor="white", label=f"Monte Carlo con Knuth (N = {years:,})", picker=6)
+
+    # Círculo y cuadro de texto que se mueven al punto que se seleccione.
+    ring, = ax.plot([], [], "o", markersize=16, markerfacecolor="none", markeredgecolor="#333333")
+    box = ax.annotate("", (0, 0), xytext=(30, 40), textcoords="offset points",
+                      fontfamily="monospace",
+                      bbox={"boxstyle": "round", "facecolor": "white", "edgecolor": "#999999"},
+                      arrowprops={"arrowstyle": "-", "color": "#333333"})
+
+    def show_point(i):
+        """Muestra la probabilidad exacta y la simulada del grupo i."""
+        r = rows[i]
+        box.xy = (ages[i], simulated[i])
+        box.set_text(
+            f"Edad {r['age_group']} años\n"
+            f"Tasa λ = {float(r['rate']):.4f}\n"
+            f"Exacta:      {exact[i]:.4%}\n"
+            f"Monte Carlo: {simulated[i]:.4%}\n"
+            f"Diferencia:  {simulated[i] - exact[i]:+.4%}"
+        )
+        # Si el punto está a la derecha, el cuadro se dibuja a la izquierda.
+        box.set_position((-200, 40) if ages[i] > 70 else (30, 40))
+        ring.set_data([ages[i]], [simulated[i]])
+        fig.canvas.draw_idle()
+
+    def on_pick(event):
+        """Se llama al hacer clic en un punto; event.ind dice cuál punto fue."""
+        show_point(event.ind[0])
+
+    fig.canvas.mpl_connect("pick_event", on_pick)  # conectar el clic con on_pick
+    show_point(selected)  # empieza mostrando la edad elegida
+
+    # Títulos, ejes en porcentaje y estilo limpio.
+    ax.set_title("Probabilidad de al menos un siniestro en un año, por edad\n"
+                 "(haz clic en un punto para comparar la exacta con la simulada)", fontsize=11)
+    ax.set_xlabel("Edad del conductor (años)")
+    ax.set_ylabel("Probabilidad")
+    ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
+    ax.set_xlim(15, 100)
+    ax.set_ylim(bottom=0)
+    ax.grid(color="#e9edf2")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(frameon=False)
+    fig.tight_layout()
+
+    plt.show()  # abre la ventana interactiva (no se guarda ninguna imagen)
 
 
 if __name__ == "__main__":
