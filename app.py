@@ -1,8 +1,4 @@
-"""Grafica los resultados del programa en C con matplotlib.
-
-Uso: python app.py [EDAD] [ANIOS]
-Ejemplo: python app.py 30 10000
-"""
+"""Grafica los resultados del programa en C. Uso: python app.py [EDAD] [CONDUCTORES]"""
 import csv
 import io
 import os
@@ -11,6 +7,7 @@ import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
 
 
 ROOT = Path(__file__).resolve().parent
@@ -19,11 +16,10 @@ C_PROGRAM = ROOT / ("age_risk.exe" if os.name == "nt" else "age_risk")
 SEED = 42  # semilla fija: misma entrada -> misma simulación
 
 
-def run_analysis(age, years):
-    """Ejecuta el programa en C y devuelve sus filas CSV como diccionarios."""
+def run_analysis(age, drivers):
     result = subprocess.run(
         [str(C_PROGRAM), "--data", str(DATA_FILE), "--age", str(age),
-         "--years", str(years), "--seed", str(SEED)],
+         "--drivers", str(drivers), "--seed", str(SEED)],
         capture_output=True, text=True,
     )
     if result.returncode != 0:
@@ -32,82 +28,88 @@ def run_analysis(age, years):
 
 
 def main():
-    # Leer edad y años a simular de la línea de comandos (o usar 30 y 10 000).
     age = int(sys.argv[1]) if len(sys.argv) > 1 else 30
-    years = int(sys.argv[2]) if len(sys.argv) > 2 else 10000
+    drivers = int(sys.argv[2]) if len(sys.argv) > 2 else 10000
 
-    # Revisar que existan el dataset y el programa en C compilado.
     if not DATA_FILE.exists():
         sys.exit(f"No se encontró el dataset: {DATA_FILE}")
     if not C_PROGRAM.exists():
         sys.exit("No se encontró el programa en C. Compílalo con: make")
 
-    # Todos los cálculos los hace el programa en C; aquí solo se leen sus resultados.
-    rows = run_analysis(age, years)
-    ages = [float(r["age_center"]) for r in rows]                 # eje x
-    exact = [float(r["exact_probability"]) for r in rows]         # P = 1 - e^(-λ)
-    simulated = [float(r["mc_probability"]) for r in rows]        # p̂ = A / N
-    # Posición en la lista del grupo de la edad elegida.
-    selected = rows.index(next(r for r in rows if r["selected"] == "1"))
+    rows = run_analysis(age, drivers)
+    ages = [int(r["age"]) for r in rows]
+    exact = [float(r["exact_claims"]) for r in rows]      # E[X(t)]
+    simulated = [float(r["mc_claims"]) for r in rows]     # Monte Carlo
+    selected = next(i for i, r in enumerate(rows) if r["selected"] == "1")
 
-    # Tabla en la terminal: lo mismo que la gráfica, en números.
-    print(f"{'Edad':>6} {'Tasa':>8} {'Exacta':>8} {'Monte Carlo':>12}")
+    # Tabla en la terminal cada 5 años.
+    print(f"{'Edad':>5} {'Tasa':>8} {'Exacto':>8} {'Monte Carlo':>12}")
     for r in rows:
-        print(f"{r['age_group']:>6} {float(r['rate']):8.4f} "
-              f"{float(r['exact_probability']):8.2%} {float(r['mc_probability']):12.2%}")
+        if int(r["age"]) % 5 == 0 or r["selected"] == "1":
+            print(f"{r['age']:>5} {float(r['rate']):8.4f} "
+                  f"{float(r['exact_claims']):8.3f} {float(r['mc_claims']):12.3f}")
 
-    # Gráfica: línea azul = exacta, puntos naranjas = Monte Carlo.
-    # picker=6 permite hacer clic en un punto (a 6 píxeles o menos).
+    # picker=4: permite hacer clic en los puntos.
     fig, ax = plt.subplots(figsize=(10, 5.5))
-    ax.plot(ages, exact, "o-", color="#257de0", linewidth=2, markersize=5,
-            label="Exacta: 1 − e^(−λ)", picker=6)
-    ax.plot(ages, simulated, "o", color="#f47230", markersize=8,
-            markeredgecolor="white", label=f"Monte Carlo con Knuth (N = {years:,})", picker=6)
+    ax.plot(ages, exact, color="#257de0", linewidth=2,
+            label="Exacto: λ(18) + λ(19) + … + λ(t)", picker=4)
+    # La serie simulada empieza vacía: la animación la va llenando año por año.
+    sim_line, = ax.plot([], [], "o", color="#f47230", markersize=5,
+                        label=f"Monte Carlo con Knuth ({drivers:,} conductores)", picker=4)
 
-    # Círculo y cuadro de texto que se mueven al punto que se seleccione.
-    ring, = ax.plot([], [], "o", markersize=16, markerfacecolor="none", markeredgecolor="#333333")
-    box = ax.annotate("", (0, 0), xytext=(30, 40), textcoords="offset points",
+    # Círculo y cuadro de texto del punto seleccionado.
+    ring, = ax.plot([], [], "o", markersize=14, markerfacecolor="none", markeredgecolor="#333333")
+    box = ax.annotate("", (0, 0), xytext=(30, -70), textcoords="offset points",
                       fontfamily="monospace",
                       bbox={"boxstyle": "round", "facecolor": "white", "edgecolor": "#999999"},
                       arrowprops={"arrowstyle": "-", "color": "#333333"})
+    box.set_visible(False)
 
     def show_point(i):
-        """Muestra la probabilidad exacta y la simulada del grupo i."""
         r = rows[i]
         box.xy = (ages[i], simulated[i])
         box.set_text(
-            f"Edad {r['age_group']} años\n"
-            f"Tasa λ = {float(r['rate']):.4f}\n"
-            f"Exacta:      {exact[i]:.4%}\n"
-            f"Monte Carlo: {simulated[i]:.4%}\n"
-            f"Diferencia:  {simulated[i] - exact[i]:+.4%}"
+            f"Edad {ages[i]} años (grupo {r['age_group']})\n"
+            f"Tasa λ este año = {float(r['rate']):.4f}\n"
+            f"Acumulado exacto:      {exact[i]:.4f}\n"
+            f"Acumulado Monte Carlo: {simulated[i]:.4f}\n"
+            f"Diferencia:            {simulated[i] - exact[i]:+.4f}"
         )
-        # Si el punto está a la derecha, el cuadro se dibuja a la izquierda.
-        box.set_position((-200, 40) if ages[i] > 70 else (30, 40))
+        # Puntos a la derecha: el cuadro va a la izquierda para no salirse.
+        box.set_position((-280, -70) if ages[i] > 60 else (30, -70))
         ring.set_data([ages[i]], [simulated[i]])
+        box.set_visible(True)
         fig.canvas.draw_idle()
 
     def on_pick(event):
-        """Se llama al hacer clic en un punto; event.ind dice cuál punto fue."""
         show_point(event.ind[0])
 
-    fig.canvas.mpl_connect("pick_event", on_pick)  # conectar el clic con on_pick
-    show_point(selected)  # empieza mostrando la edad elegida
+    fig.canvas.mpl_connect("pick_event", on_pick)
 
-    # Títulos, ejes en porcentaje y estilo limpio.
-    ax.set_title("Probabilidad de al menos un siniestro en un año, por edad\n"
-                 "(haz clic en un punto para comparar la exacta con la simulada)", fontsize=11)
+    def animate(frame):
+        sim_line.set_data(ages[:frame + 1], simulated[:frame + 1])
+        if frame == len(ages) - 1:
+            show_point(selected)
+        return sim_line,
+
+    # Animación: un año cada 30 ms.
+    animation = FuncAnimation(fig, animate, frames=len(ages), interval=30, repeat=False)
+
+    ax.set_title("Siniestros acumulados promedio de un conductor desde los 18 años\n"
+                 "(haz clic en un punto para comparar el valor exacto con el simulado)",
+                 fontsize=11)
     ax.set_xlabel("Edad del conductor (años)")
-    ax.set_ylabel("Probabilidad")
-    ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
-    ax.set_xlim(15, 100)
-    ax.set_ylim(bottom=0)
+    ax.set_ylabel("Siniestros acumulados X(t)")
+    ax.set_xlim(15, 102)
+    # Límite fijo porque al inicio la serie simulada está vacía.
+    ax.set_ylim(0, max(exact + simulated) * 1.05)
     ax.grid(color="#e9edf2")
     ax.spines[["top", "right"]].set_visible(False)
-    ax.legend(frameon=False)
+    ax.legend(frameon=False, loc="upper left")
     fig.tight_layout()
 
-    plt.show()  # abre la ventana interactiva (no se guarda ninguna imagen)
+    plt.show()
+    return animation  # sin esta referencia, la animación se borra
 
 
 if __name__ == "__main__":
