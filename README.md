@@ -105,7 +105,7 @@ Resultado: `Todas las pruebas pasaron (0 fallas)`.
 | 80 | 6.899 | 6.961 |
 | 100 | 8.834 | 8.899 |
 
-Con $N$ = 10 000 el error máximo es 1.7 %; con $N$ = 100 000 baja a menos de 0.2 %.
+Con $N$ = 10 000 el error máximo es 1.7 %; con $N$ = 100 000 baja a 0.6 %.
 
 ---
 
