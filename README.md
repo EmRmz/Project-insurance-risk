@@ -123,3 +123,5 @@ Con $N$ = 10 000 el error máximo es 1.7 %; con $N$ = 100 000 baja a 0.6 %.
 2. Ross, S. M. (2013). *Simulation* (5.ª ed.). Academic Press.
 3. Metropolis, N., & Ulam, S. (1949). The Monte Carlo Method. *Journal of the American Statistical Association*, 44(247), 335-341.
 4. Dutang, C., & Charpentier, A. *CASdatasets* (paquete de R). Dataset *freMTPL2freq*.
+
+Se utilizo Claude opus 5.5
