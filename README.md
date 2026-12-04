@@ -107,6 +107,12 @@ Resultado: `Todas las pruebas pasaron (0 fallas)`.
 
 Con $N$ = 10 000 el error máximo es 1.7 %; con $N$ = 100 000 baja a 0.6 %.
 
+**Gráfica de `app.py`** (`make run`, edad 30, $N$ = 10 000):
+
+![Siniestros acumulados: valor exacto contra Monte Carlo](docs/grafica.png)
+
+La línea azul es el valor exacto y los puntos naranjas son Monte Carlo. Al hacer clic en un punto se muestran ambos valores y su diferencia.
+
 ---
 
 ## Conclusiones
